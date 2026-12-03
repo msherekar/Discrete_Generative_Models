@@ -20,15 +20,27 @@ except ImportError:
     wandb = None
     HAS_WANDB = False
 
+# WandB API / DB hard limits (tags validated client-side; group enforced server-side).
 _WANDB_TAG_MAX = 64
+_WANDB_NAME_MAX = 128
+_WANDB_GROUP_MAX = 128
+_WANDB_JOB_TYPE_MAX = 64
+
+
+def _wandb_safe_str(value: str, max_len: int, empty: str = "x") -> str:
+    """Clamp a WandB string field; keep head..tail so prefix and suffix stay readable."""
+    t = (value or "").strip() or empty
+    if len(t) <= max_len:
+        return t
+    keep = max_len - 2
+    left = keep // 2
+    right = keep - left
+    return f"{t[:left]}..{t[-right:]}"
 
 
 def _wandb_safe_tag(tag: str) -> str:
     """Clamp a WandB tag to the 1–64 character API limit."""
-    t = tag.strip()
-    if not t:
-        return "tag"
-    return t[:_WANDB_TAG_MAX]
+    return _wandb_safe_str(tag, _WANDB_TAG_MAX, empty="tag")
 
 
 def _short_exp_tag(exp_id: str) -> str:
@@ -69,9 +81,12 @@ class ExperimentTracker:
         self.step_log_path = self.local_dir / f"{run_name}_steps.jsonl"
         self.summary_path = self.local_dir / f"{run_name}_summary.json"
 
-        # Full exp_id belongs in name/group/config; tags must stay <= 64 chars.
-        wb_name = f"{exp_id}__{run_name}" if exp_id else run_name
-        wb_group = f"{exp_id}__{group}" if exp_id else group
+        # Prefer full exp_id in name/group; clamp to WandB limits (full ids stay in config).
+        raw_name = f"{exp_id}__{run_name}" if exp_id else run_name
+        raw_group = f"{exp_id}__{group}" if exp_id else group
+        wb_name = _wandb_safe_str(raw_name, _WANDB_NAME_MAX, empty="run")
+        wb_group = _wandb_safe_str(raw_group, _WANDB_GROUP_MAX, empty="group")
+        wb_job_type = _wandb_safe_str(job_type, _WANDB_JOB_TYPE_MAX, empty="job")
         wb_tags = [_wandb_safe_tag(t) for t in (tags or []) if str(t).strip()]
         if exp_id:
             short = _short_exp_tag(exp_id)
@@ -81,6 +96,8 @@ class ExperimentTracker:
         full_config = dict(config)
         if exp_id:
             full_config["exp_id"] = exp_id
+        full_config["wandb_name_full"] = raw_name
+        full_config["wandb_group_full"] = raw_group
 
         self.enabled = HAS_WANDB and (mode != "disabled")
         self.run = None
@@ -90,7 +107,7 @@ class ExperimentTracker:
                 entity=entity,
                 name=wb_name,
                 group=wb_group,
-                job_type=job_type,
+                job_type=wb_job_type,
                 tags=wb_tags,
                 config=full_config,
                 dir=str(wandb_root_parent),
